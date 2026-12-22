@@ -11,7 +11,7 @@
 NAME=webapp
 DAEMON=/usr/bin/python3
 DAEMON_ARGS="/opt/webapp/app.py"
-PIDFILE=/run/webapp.pid
+PIDFILE=/var/log/webapp/webapp.pid
 LOGFILE=/var/log/webapp/app.log
 RUNUSER=www-data
 
