@@ -1,0 +1,7 @@
+.env
+.lab-keys/
+__pycache__/
+*.pyc
+.venv/
+*.log
+!docs/journals/*.jsonl
