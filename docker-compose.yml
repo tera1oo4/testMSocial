@@ -1,0 +1,55 @@
+services:
+  agent:
+    build: ./agent
+    restart: unless-stopped
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      TARGET_SSH_HOST: ${TARGET_SSH_HOST:-target}
+      TARGET_SSH_USER: ${TARGET_SSH_USER:-ops}
+      TARGET_SSH_KEY: ${TARGET_SSH_KEY:-/keys/id_ed25519}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      WATCHER_ENABLED: ${WATCHER_ENABLED:-0}
+      WATCHER_INTERVAL_SEC: ${WATCHER_INTERVAL_SEC:-300}
+      SSH_TIMEOUT_SEC: ${SSH_TIMEOUT_SEC:-60}
+      MAX_VERIFY_ROUNDS: ${MAX_VERIFY_ROUNDS:-4}
+      MAX_AGENT_TURNS: ${MAX_AGENT_TURNS:-18}
+    volumes:
+      - agent_journal:/var/log/agent
+      - agent_memory:/var/lib/agent/memory
+      - agent_state:/var/lib/agent/state
+      - agent_backups:/var/lib/agent/backups
+      - lab_keys:/keys:ro
+    networks:
+      - default
+      - target_net
+
+  target:
+    profiles: ["lab"]
+    build: ./lab
+    hostname: target
+    restart: unless-stopped
+    volumes:
+      - lab_keys:/keys
+      - lab_pgdata:/var/lib/postgresql
+      - lab_backups:/var/backups/postgres
+    networks:
+      default: {}
+      target_net:
+        aliases:
+          - target
+
+volumes:
+  agent_journal:
+  agent_memory:
+  agent_state:
+  agent_backups:
+  lab_keys:
+  lab_pgdata:
+  lab_backups:
+
+networks:
+  target_net:
+    external: true
