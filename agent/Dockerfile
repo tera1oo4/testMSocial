@@ -2,7 +2,9 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/agent
 
-RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin agent \
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 --shell /usr/sbin/nologin agent \
     && mkdir -p /opt/agent /var/lib/agent/state /var/lib/agent/memory /var/lib/agent/backups \
                 /var/log/agent /keys \
     && chown -R agent:agent /var/lib/agent /var/log/agent /keys

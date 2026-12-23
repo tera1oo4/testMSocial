@@ -57,7 +57,8 @@ def _detect(sig, res):
                 status = line.strip()
                 try:
                     sc = int(line.split()[1])
-                    if sc >= 500:
+                    # 501 means the upstream does not implement HEAD; it is not an outage.
+                    if sc >= 500 and sc != 501:
                         bad = True
                 except Exception:
                     pass

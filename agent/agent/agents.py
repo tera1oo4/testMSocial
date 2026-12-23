@@ -101,11 +101,16 @@ class OpsAgent:
             no_tool = 0
             paused = False
             for call in tool_calls:
-                if paused:
-                    break
                 call_id = call.get("id") or f"call_{turn}_{len(conv)}"
                 fn = call.get("function") or {}
                 name = fn.get("name")
+                if paused:
+                    # Every tool_call in the assistant message must get a tool response,
+                    # otherwise the next API request is rejected by the provider.
+                    conv.append({"role": "tool", "tool_call_id": call_id,
+                                 "name": name or "",
+                                 "content": "Не выполнено: выполнение приостановлено до ответа человека."})
+                    continue
                 args = _parse_args(fn.get("arguments"))
                 if args is None:
                     result = "ОШИБКА: аргументы инструмента не являются корректным JSON. Повтори вызов."

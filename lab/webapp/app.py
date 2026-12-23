@@ -41,6 +41,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def do_HEAD(self):
+        # Lightweight liveness probe for nginx/watcher; the body is never sent.
+        self._send(200, b"", "text/html; charset=utf-8")
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         try:

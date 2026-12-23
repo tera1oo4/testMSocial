@@ -161,11 +161,12 @@ def _check_read_segment(tokens):
         low = [a.lower() for a in args if not a.startswith("-")]
         if any(a in SYSTEMCTL_MUTATING_VERBS for a in low):
             raise PolicyDenied("mutating systemctl verb is not read-only")
-        if not low and "--failed" not in args:
-            # `systemctl --failed` is read-only; plain systemctl without verb is harmless
-            pass
-        elif not any(a in SYSTEMCTL_READ_VERBS or a in ("--failed", "failed") for a in low):
+        if low and not any(a in SYSTEMCTL_READ_VERBS or a == "failed" for a in low):
             raise PolicyDenied(f"systemctl subcommand is not read-only: {' '.join(low)}")
+        if not low and "--failed" not in args and "--version" not in args:
+            # plain systemctl and --failed are read-only queries
+            if "--no-pager" in args or "--no-legend" in args:
+                pass
     elif base == "service":
         if len(args) >= 2 and args[-1] == "status":
             return
@@ -175,6 +176,12 @@ def _check_read_segment(tokens):
     elif base == "nginx":
         if not args or any(a not in ("-t", "-T", "-v", "-V", "-q") for a in args):
             raise PolicyDenied("only nginx -t/-T/-v/-V are read-only")
+    elif base == "journalctl":
+        for a in args:
+            if a.startswith("--vacuum") or a in ("--rotate", "--flush", "--sync",
+                                                  "--relinquish-var", "--smart-relinquish-var",
+                                                  "--setup-keys", "--update-catalog"):
+                raise PolicyDenied(f"mutating journalctl option is not read-only: {a}")
     elif base == "curl":
         _check_curl_read(args)
     elif base == "psql":
@@ -198,7 +205,19 @@ def _check_curl_read(args):
     i = 0
     while i < len(args):
         a = args[i]
-        if a in allow_flags_no_value:
+        if a in ("-o", "--output"):
+            if i + 1 >= len(args) or args[i + 1] != "/dev/null":
+                raise PolicyDenied("curl output is only allowed to /dev/null")
+            i += 2
+        elif a.startswith("--output="):
+            if a.split("=", 1)[1] != "/dev/null":
+                raise PolicyDenied("curl output is only allowed to /dev/null")
+            i += 1
+        elif a.startswith("-o") and len(a) > 2:
+            if a[2:] != "/dev/null":
+                raise PolicyDenied("curl output is only allowed to /dev/null")
+            i += 1
+        elif a in allow_flags_no_value:
             i += 1
         elif a in allow_flags_value:
             if i + 1 >= len(args):
@@ -290,6 +309,20 @@ def _check_psql_read(args):
         elif a.startswith("-c") and len(a) > 2:
             sql = a[2:]
             i += 1
+        elif a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+            letters = a[1:]
+            pos = letters.index("c")
+            if any(ch not in "tAXq" for ch in letters[:pos]):
+                raise PolicyDenied(f"psql option not allowed: {a}")
+            tail = letters[pos + 1:]
+            if tail:
+                sql = tail
+            else:
+                if i + 1 >= len(args):
+                    raise PolicyDenied("psql -c without SQL")
+                sql = args[i + 1]
+                i += 1
+            i += 1
         elif a in ("-d", "--dbname", "-U", "--username", "-h", "--host", "-p", "--port", "-v", "--set", "-X", "--no-psqlrc", "-t", "--tuples-only", "-A", "--no-align", "-q", "--quiet", "-P"):
             if a in ("-v", "--set", "-P"):
                 if i + 1 >= len(args):
@@ -313,8 +346,14 @@ def _check_psql_read(args):
     validate_sql_read(sql)
 
 
+SAFE_REDIRECT_RE = re.compile(r"\s*(?:[12])?>\s*/dev/null(?=\s|$)|\s*2>&1(?=\s|$)")
+
+
 def check_read_command(command: str):
-    tokens = _tokenize(command)
+    # Harmless output suppression (2>/dev/null, 2>&1, >/dev/null) is allowed in
+    # read-only commands; the shell still executes the original command unchanged.
+    validated = SAFE_REDIRECT_RE.sub("", command or "")
+    tokens = _tokenize(validated)
     if not tokens:
         raise PolicyDenied("empty command")
     # No control operators / substitutions / redirections in read-only mode.
@@ -323,7 +362,7 @@ def check_read_command(command: str):
             if t == "|":
                 continue
             raise PolicyDenied(f"shell operator not allowed in read-only mode: {t}")
-    if "$(" in command or "`" in command or "${" in command:
+    if "$(" in validated or "`" in validated or "${" in validated:
         raise PolicyDenied("command substitution is not allowed in read-only mode")
     segments = []
     cur = []
@@ -381,6 +420,15 @@ def detect_psql_sql(command: str):
                     sqls.append(a.split("=", 1)[1]); i += 1
                 elif a.startswith("-c") and len(a) > 2:
                     sqls.append(a[2:]); i += 1
+                elif a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+                    letters = a[1:]
+                    pos = letters.index("c")
+                    tail = letters[pos + 1:]
+                    if tail:
+                        sqls.append(tail)
+                    elif i + 1 < len(args):
+                        sqls.append(args[i + 1]); i += 1
+                    i += 1
                 else:
                     i += 1
     return sqls if found_psql else None
@@ -457,6 +505,10 @@ def _denylist(command: str, tokens, context: str):
         if not rest:
             continue
         base = rest[0].rsplit("/", 1)[-1]
+        if base in ("xargs", "busybox", "env"):
+            raise PolicyDenied(f"'{base}' is forbidden in plan steps")
+        if base == "find" and any(a in ("-exec", "-execdir", "-ok", "-okdir", "-delete") or a.startswith(("-exec", "-ok")) for a in rest[1:]):
+            raise PolicyDenied("find with -exec/-delete is forbidden in plan steps")
         if base == "rm":
             args = rest[1:]
             flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
@@ -518,7 +570,7 @@ def validate_plan_step(command: str):
         raise PolicyDenied("multi-line commands are not allowed in plan steps")
     tokens = _tokenize(command)
     for t in tokens:
-        if t in (";", "&&", "||", "&", "|&", "(", ")", "{", "}", "\n"):
+        if t in (";", "&&", "||", "&", "|&", "|", "(", ")", "{", "}", "\n"):
             raise PolicyDenied(f"shell control operator not allowed in plan step: {t}")
         if t in (">", ">>"):
             # allow simple redirect but validate destination below

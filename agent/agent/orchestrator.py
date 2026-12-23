@@ -228,6 +228,11 @@ class Orchestrator:
 
         if verdict.get("passed") is True:
             msg = f"Готово. Verify подтвердил результат: {verdict.get('summary', '')}"
+            from . import memory
+            memory.remember(task_id, "ops",
+                            f"Задача выполнена: {raw['request'][:300]} | "
+                            f"диагноз/план: {str(plan.get('diagnosis') or plan.get('summary') or '')[:500]} | "
+                            f"verify: {str(verdict.get('summary',''))[:300]}")
             db.update_task(task_id, state="done", message=msg,
                            approved_plan_id=None, approved_hash=None)
             log_event(task_id, "ops", "result", json.dumps({
