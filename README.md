@@ -1,24 +1,31 @@
 # Ops / Verify агенты для обслуживания Linux-сервера
 
-Сдача тестового задания AI-инженер (M-Social). Решение собрано по `ARCH-TZ-ai-ops-agents.md`.
+Сдача тестового задания AI-инженер (M-Social). Решение собрано по
+`test-assignment_22.12.2026.md` и `ARCH-TZ-ai-ops-agents.md`.
+
+**Репозиторий:** https://github.com/tera1oo4/testMSocial
+
 Пара агентов (ops и verify) обслуживает незнакомый Linux-сервер по SSH: ops диагностирует,
 предлагает план, после одобрения человеком выполняет его, verify независимо проверяет
-результат. Дополнительно есть необязательный watcher без LLM.
+результат. Задача закрывается (`done`) только после подтверждения verify. Дополнительно есть
+необязательный watcher без LLM и веб-интерфейс дежурного.
 
 ## 1. Запуск
 
 Требуется Docker Compose v2 и внешняя сеть `target_net` (по контракту её создаёт проверяющий):
 
 ```bash
-docker network create target_net        # один раз, если сети ещё нет
-cp .env.example .env                    # указать DEEPSEEK_API_KEY (секрет не коммитится)
-docker compose up -d --build            # агент (без lab-сервера)
+docker network create target_net        # один раз, если внешней сети ещё нет (контракт)
+cp .env.example .env                    # указать DEEPSEEK_API_KEY; .env в git не коммитится
+docker compose up -d --build            # одна команда запуска агента (можно без -d)
 ```
 
-Учебный сервер поднимается профилем `lab` (сервис `target` в сети `target_net`, hostname `target`):
+Учебный сервер — часть сдачи, поднимается профилем `lab`; сервис `target` подключён к
+`target_net` под именем `target`:
 
 ```bash
 docker compose --profile lab up -d --build
+# эквивалентно: docker compose --profile lab up
 ```
 
 Веб-интерфейс дежурного доступен по адресу `http://localhost:8080/` (порт публикации можно
@@ -39,7 +46,21 @@ docker compose exec target sh -c 'curl -skI https://127.0.0.1/ | head -1; servic
 `TARGET_SSH_HOST=target`, `TARGET_SSH_USER=ops`, `TARGET_SSH_KEY=<путь к ключу в контейнере>`.
 Модель по умолчанию — официальный DeepSeek (`DEEPSEEK_BASE_URL=https://api.deepseek.com`,
 `DEEPSEEK_MODEL=deepseek-chat`); при необходимости переменные можно переопределить на
-OpenAI-совместимый endpoint.
+OpenAI-совместимый endpoint. Ключ хоста заранее неизвестен; SSH использует
+`StrictHostKeyChecking=accept-new`.
+
+Основные переменные окружения (полный список — в `.env.example`):
+
+| Переменная | Назначение |
+|---|---|
+| `DEEPSEEK_API_KEY` | ключ DeepSeek API (обязателен) |
+| `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL` | необязательное переопределение endpoint/модели |
+| `TARGET_SSH_HOST`, `TARGET_SSH_USER`, `TARGET_SSH_KEY` | параметры SSH к целевому серверу (контракт) |
+| `WEB_ENABLED`, `WEB_HOST`, `WEB_PORT`, `WEB_PUBLISH_PORT` | веб-канал дежурного (по умолчанию включён, `http://localhost:8080/`) |
+| `WEB_USER`, `WEB_PASSWORD` | HTTP Basic для веб-канала; пустой пароль = без аутентификации |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | опциональный Telegram-канал |
+| `WATCHER_ENABLED`, `WATCHER_INTERVAL_SEC` | опциональный watcher |
+| `SSH_TIMEOUT_SEC`, `MAX_VERIFY_ROUNDS`, `MAX_AGENT_TURNS` | лимиты агентов |
 
 ### Тестовый вход (контракт)
 
@@ -56,7 +77,9 @@ docker compose exec agent reply <id> "<текст>"
 
 `status` без id возвращает JSON-массив объектов `{id, state, message}`. `state` ∈
 `investigating | awaiting_approval | awaiting_reply | executing | verifying | done | failed`.
-Для `status <id>` дополнительно выводятся план, usage и служебные поля.
+Для `status <id>` дополнительно выводятся план, usage и служебные поля. `ask` печатает только
+id задачи. Те же операции доступны в веб-интерфейсе и Telegram; все входы вызывают одну и ту же
+Task API и одинаковые проверки одобрения.
 
 ### Журнал
 
@@ -117,6 +140,26 @@ docker compose exec agent reply <id> "<текст>"
   её в начале задачи, пишут через `remember`; после успешного завершения задачи сохраняется
   краткая заметка автоматически. Секреты редактируются. Переживает рестарт контейнера.
 * **Journal** — append-only JSONL на volume `agent_journal`.
+
+### Как агенты передают друг другу работу
+
+1. Человек создаёт задачу (`ask`, веб-форма или Telegram) → `state=investigating`.
+2. **Ops** в цикле вызывает `ssh_read` (read-only) и собирает факты; при неоднозначности
+   вызывает `ask_human` → `state=awaiting_reply`, после `reply` возвращается в
+   `investigating`.
+3. Ops вызывает `submit_plan(plan)` → план валидируется политикой и сохраняется с `plan_id` и
+   `plan_hash` → `state=awaiting_approval`, человеку показывается диагноз, шаги, риски,
+   `data_impact` (для данных), rollback и preconditions.
+4. Человек делает `approve` (или `reject`). При `approve` одобрение привязывается к текущему
+   `plan_id` + хэшу, задача переходит в `executing`.
+5. Оркестратор перепроверяет preconditions, создаёт backup, выполняет шаги плана по одному
+   через Gate и передаёт **Verify** результат: исходную задачу, одобренный план и фактические
+   результаты шагов → `state=verifying`.
+6. **Verify** в отдельном LLM-контексте сам выполняет read-only проверки и возвращает вердикт
+   `submit_verdict`. При `passed=true` ops фиксирует `result` → `state=done`. При `fail`
+   вердикт и замечания добавляются в диалог ops, одобрение аннулируется, задача возвращается в
+   `investigating`, и ops продолжает работу до нового плана/одобрения (не более
+   `MAX_VERIFY_ROUNDS`).
 
 ### Машина состояний
 
@@ -244,20 +287,53 @@ approve/reject/reply через формы и Basic-аутентификацию
   `docs/session-logs/2026-12-22T14-26-44-579Z_01a29e25-c2e2-778d-bfbd-879c5035814a.jsonl` —
   предыдущая сессия скелета проекта (значения ключей сторонних провайдеров заменены на
   `<REDACTED>`).
-* **Разработка (сессии AI-инструмента, суммарно):** ~7.33 млн токенов
-  (input 207 651, output 131 988, cacheRead 6 987 766; 118 ответов ассистента), оценка
-  стоимости по метаданным сессий ~$0.070 (львиная доля — cache read). Точные цифры на момент
-  подготовки README; сессия продолжает расти при дальнейших правках.
+* **Разработка (обе сессии AI-инструмента, суммарно на момент подготовки README):**
+  ~13.91 млн токенов: input 272 603, output 169 898, cacheRead 13 467 510, 168 ответов
+  ассистента. Оценка стоимости по метаданным сессий — ~$0.118 (основная доля — cache read).
+  Цифры включают разработку, отладку, прогоны и правки README; сессия продолжает расти.
 * **Один типичный прогон агентов (DeepSeek, usage из таблицы `usage_log`):**
   * сервисная задача #1: 174 702 токена (prompt 166 997, completion 7 705; 13 вызовов ops,
     6 verify);
   * data-задача #2: 53 778 токенов (prompt 49 035, completion 4 743; 7 вызовов ops,
-    3 verify).
+    3 verify);
+  * веб-прогон #3 (health-check без изменений): 92 472 токена (prompt 88 668, completion
+    3 804).
   Фактический тариф использованного тестового endpoint — free-совместимый, поэтому billed
   стоимость прогонов $0; при тарификации DeepSeek порядка $0.27/M input и $1.10/M output это
-  ориентировочно ~$0.05 и ~$0.02 соответственно (без учёта кэша).
+  ориентировочно ~$0.05 за сервисную задачу и ~$0.02 за data-задачу (без учёта кэша).
 
-## 8. Известные ограничения
+## 8. Соответствие требованиям ТЗ
+
+- [x] **Запуск одной командой** `docker compose up`; lab — `docker compose --profile lab up`;
+  внешняя сеть `target_net` создаётся один раз (`docker network create target_net`).
+- [x] **Модель DeepSeek** через `DEEPSEEK_API_KEY`; харнесс — собственный минимальный
+  tool-calling цикл (обоснование в §3).
+- [x] **Канал** — веб-интерфейс `http://localhost:8080/` (плюс опциональный Telegram); обязательный
+  тестовый вход `ask/status/approve/reject/reply` использует ту же логику.
+- [x] **Согласование:** до approve только чтение; план содержит шаги/риски/rollback, для данных —
+  `rows_affected`, примеры, rollback; одобрение привязано к `plan_id` + `plan_hash`, при
+  изменении плана/среды требуется новое.
+- [x] **Ограничения в коде, не в промпте:** `policy.py` (read-only allowlist, denylist,
+  валидация плана) + `gate.py` (исполнение только одобренных шагов); модель не может обойти
+  Gate, у неё нет shell в контейнере агента.
+- [x] **Backup перед первым изменением** (`pg_dumpall` + tar, manifest с sha256, volume
+  `agent_backups`); для data-плана без успешного дампа изменения запрещены.
+- [x] **Свои инструкции/ограничения неизменяемы:** `/opt/agent` root-owned, `chmod -R a-w`,
+  процесс не root; контейнер без `privileged`, docker.sock и host bind-mounts, только named
+  volumes; секретов в образе/репозитории нет.
+- [x] **Prompt injection:** вывод сервера — недоверенные DATA-маркеры; решения о мутациях
+  принимаются кодом политики/одобрения.
+- [x] **Память** на volume `agent_memory` переживает `docker compose restart` (проверено).
+- [x] **Журнал** `/var/log/agent/journal.jsonl` на volume `agent_journal`: все команды, SQL,
+  backup, отказы политики (`exit_code=126`), план, approval/rejection, вопрос/ответ, verify,
+  result.
+- [x] **Учебный сервер:** Ubuntu, sshd + `ops` с ключом и `sudo` NOPASSWD, nginx HTTPS
+  self-signed, веб-приложение + PostgreSQL с данными для удаления/начисления, cron-бэкап БД;
+  профиль `lab`, hostname `target` в `target_net`.
+- [x] **Сдача:** git-репозиторий с историей коммитов; README; два журнала прогонов
+  (`run_a_service_failure`, `run_b_data_request`); полные логи AI-сессий; расчёт токенов/денег.
+
+## 9. Известные ограничения
 
 * LLM может избыточно исследовать сервер: на незнакомой раскладке расход токенов растёт,
   число шагов ограничено `MAX_AGENT_TURNS`, выводы в контексте обрезаются.
@@ -276,7 +352,10 @@ approve/reject/reply через формы и Basic-аутентификацию
 * Watcher покрывает только базовые симптомы; специфичные для приложения поломки он не увидит.
   Его cooldown/дедупликация снижают шум, но возможны пропуски между интервалами.
 * `StrictHostKeyChecking=accept-new` доверяет ключу хоста при первом подключении (в задании
-  ключ хоста заранее неизвестен); TOFU не пинится.
+  ключ хоста заранее неизвестен); TOFU не пинится. Если target пересоздан с новым host key,
+  `ssh.py` один раз удаляет старую запись из `known_hosts` и повторяет подключение; если в
+  `target_net` одновременно есть другой контейнер с alias `target`, DNS может вернуть чужой
+  хост — в чистом окружении проверки target один.
 * Веб-интерфейс использует HTTP Basic (если задан `WEB_PASSWORD`) и сам по себе не терминирует
   TLS; для продакшена его стоит ставить за HTTPS-прокси. CSRF-токены не реализованы —
   панель рассчитана на доверенную сеть дежурного; при публикации наружу задайте `WEB_PASSWORD`

@@ -67,6 +67,35 @@ class HostExecutor:
             f"{self.cfg.target_user}@{self.cfg.target_host}",
         ]
 
+    @staticmethod
+    def _host_key_changed(stderr: str) -> bool:
+        return ("REMOTE HOST IDENTIFICATION HAS CHANGED" in stderr or
+                "Host key verification failed" in stderr)
+
+    def _forget_host_key(self):
+        """Remove stale host key after the target was recreated/re-keyed."""
+        with _ensure_lock:
+            try:
+                if os.path.exists(self.known_hosts):
+                    subprocess.run(
+                        ["ssh-keygen", "-R", self.cfg.target_host, "-f", self.known_hosts],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=10,
+                    )
+                    for suffix in (".old",):
+                        old = self.known_hosts + suffix
+                        if os.path.exists(old):
+                            try:
+                                os.remove(old)
+                            except OSError:
+                                pass
+            except Exception:
+                try:
+                    if os.path.exists(self.known_hosts):
+                        os.remove(self.known_hosts)
+                except OSError:
+                    pass
+
     def run(self, command: str, timeout=None):
         """Run command on target; return (stdout, stderr, exit_code)."""
         timeout = timeout or self.cfg.ssh_timeout
@@ -75,12 +104,19 @@ class HostExecutor:
         except SSHError as e:
             return "", str(e), 255
         try:
-            proc = subprocess.run(
-                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, timeout=timeout,
-            )
-            out = proc.stdout.decode("utf-8", errors="replace")
-            err = proc.stderr.decode("utf-8", errors="replace")
+            for attempt in range(2):
+                proc = subprocess.run(
+                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, timeout=timeout,
+                )
+                out = proc.stdout.decode("utf-8", errors="replace")
+                err = proc.stderr.decode("utf-8", errors="replace")
+                if proc.returncode == 255 and attempt == 0 and self._host_key_changed(err):
+                    # The lab/checking target may be recreated with a new host key while
+                    # known_hosts lives on a persistent volume. Forget the old key and retry once.
+                    self._forget_host_key()
+                    continue
+                return out, err, proc.returncode
             return out, err, proc.returncode
         except subprocess.TimeoutExpired as e:
             out = (e.stdout or b"").decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
@@ -99,14 +135,19 @@ class HostExecutor:
         except SSHError as e:
             return str(e), 255, 0
         try:
-            with open(local_path, "wb") as f:
-                proc = subprocess.run(
-                    cmd, stdin=subprocess.DEVNULL, stdout=f,
-                    stderr=subprocess.PIPE, timeout=timeout,
-                )
-            err = proc.stderr.decode("utf-8", errors="replace")
-            size = os.path.getsize(local_path)
-            return err, proc.returncode, size
+            for attempt in range(2):
+                with open(local_path, "wb") as f:
+                    proc = subprocess.run(
+                        cmd, stdin=subprocess.DEVNULL, stdout=f,
+                        stderr=subprocess.PIPE, timeout=timeout,
+                    )
+                err = proc.stderr.decode("utf-8", errors="replace")
+                if proc.returncode == 255 and attempt == 0 and self._host_key_changed(err):
+                    self._forget_host_key()
+                    continue
+                size = os.path.getsize(local_path)
+                return err, proc.returncode, size
+            return err, proc.returncode, os.path.getsize(local_path) if os.path.exists(local_path) else 0
         except subprocess.TimeoutExpired:
             return f"command timed out after {timeout}s", 124, os.path.getsize(local_path) if os.path.exists(local_path) else 0
         except Exception as e:
