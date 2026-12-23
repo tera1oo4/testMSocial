@@ -23,6 +23,11 @@ class Config:
     ssh_timeout: int
     max_verify_rounds: int
     max_agent_turns: int
+    web_enabled: bool
+    web_host: str
+    web_port: int
+    web_user: str
+    web_password: str
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -40,6 +45,11 @@ class Config:
             ssh_timeout=int(os.environ.get("SSH_TIMEOUT_SEC", "60")),
             max_verify_rounds=int(os.environ.get("MAX_VERIFY_ROUNDS", "4")),
             max_agent_turns=int(os.environ.get("MAX_AGENT_TURNS", "18")),
+            web_enabled=os.environ.get("WEB_ENABLED", "1").lower() in ("1", "true", "yes"),
+            web_host=os.environ.get("WEB_HOST", "0.0.0.0"),
+            web_port=int(os.environ.get("WEB_PORT", "8080")),
+            web_user=os.environ.get("WEB_USER", "admin"),
+            web_password=os.environ.get("WEB_PASSWORD", ""),
         )
 
     @property

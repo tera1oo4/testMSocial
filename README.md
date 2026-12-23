@@ -21,10 +21,17 @@ docker compose up -d --build            # агент (без lab-сервера)
 docker compose --profile lab up -d --build
 ```
 
+Веб-интерфейс дежурного доступен по адресу `http://localhost:8080/` (порт публикации можно
+изменить через `WEB_PUBLISH_PORT`, внутренний — через `WEB_PORT`). В нём есть форма постановки
+задачи, список задач с диагнозом/планом, кнопки «Одобрить»/«Отклонить» и форма ответа на вопрос
+агента. Для защиты можно задать `WEB_PASSWORD` (HTTP Basic, пользователь `WEB_USER`, по
+умолчанию `admin`); `WEB_ENABLED=0` отключает веб-канал.
+
 Проверка:
 
 ```bash
 docker compose exec agent status
+curl -sS http://localhost:8080/healthz
 docker compose exec target sh -c 'curl -skI https://127.0.0.1/ | head -1; service cron status'
 ```
 
@@ -67,7 +74,7 @@ docker compose exec agent reply <id> "<текст>"
 ## 2. Архитектура
 
 ```
-Человек / CLI / Telegram
+Человек / Web UI / CLI / Telegram
           │  (одна Task API: db.create_task / approve_task / reject_task / reply_task)
           ▼
    Orchestrator (agent/daemon.py, orchestrator.py)
@@ -81,7 +88,12 @@ docker compose exec agent reply <id> "<текст>"
       Plan/Approval (db.py) · Backup (backup.py) · Memory (memory.py) · Journal (journal.py)
 ```
 
-* **Task API / Orchestrator** — единая точка для CLI и Telegram; хранит задачи, планы,
+* **Web-канал** (`web.py`) — встроенный stdlib HTTP-сервер (`ThreadingHTTPServer`) в том же
+  контейнере: HTML-панель дежурного + JSON API (`/api/tasks`, `/api/tasks/<id>`, `/healthz`).
+  Формы `/ask`, `/approve`, `/reject`, `/reply` вызывают ровно те же функции Task API, что CLI
+  и Telegram; опциональная HTTP Basic-аутентификация (`WEB_USER`/`WEB_PASSWORD`). Никаких
+  внешних сетевых зависимостей и библиотек.
+* **Task API / Orchestrator** — единая точка для Web UI, CLI и Telegram; хранит задачи, планы,
   привязку одобрения к `plan_id`/`plan_hash`, usage и очередь уведомлений в SQLite на volume
   `agent_state`. Фоновый демон `agent.daemon` обрабатывает задачи по состояниям.
 * **Ops-агент** (`agents.py`, `prompts.py`) — собственный ReAct/tool-calling цикл поверх
@@ -125,13 +137,16 @@ docker compose exec agent reply <id> "<текст>"
   готовых трейсов/параллельных субагентов, контекст растёт быстро (приходится обрезать старые
   выводы и ограничивать число шагов), надёжность зависит от tool-calling выбранной модели;
   добавлены ретраи LLM и аккуратная обработка незакрытых tool_call при паузе.
-* **Канал:** основной интерактивный канал — терминал/CLI (он же обязательный тестовый вход:
-  `ask/status/approve/reject/reply`), плюс опциональный Telegram-адаптер (`channel.py`) с теми
-  же командами `/ask`, `/status`, `/approve`, `/reject`, `/reply`; включается переменными
-  `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`. Оба канала вызывают одни и те же функции Task API,
-  поэтому одобрение через CLI не обходит проверки Telegram-канала и наоборот. Telegram не
-  зависит от дополнительных библиотек (stdlib HTTP). В лаборатории проверялся CLI-вход;
-  Telegram-адаптер требует реальный токен бота.
+* **Канал:** основной интерактивный канал — веб-интерфейс дежурного (`web.py`,
+  `http://localhost:8080/`): браузер не требует мессенджер-токена и сторонних сервисов, удобно
+  читать длинный план/диагноз и `data_impact`, одобрять/отклонять и отвечать на вопросы.
+  Обязательный тестовый вход (`ask/status/approve/reject/reply`) и опциональный
+  Telegram-адаптер (`channel.py`, `/ask`, `/status`, `/approve`, `/reject`, `/reply`,
+  `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) используют те же функции Task API, поэтому
+  одобрение через любой канал проходит одни и те же проверки привязки к `plan_id`/`plan_hash`
+  и не обходит gate. Веб-канал и Telegram не требуют дополнительных библиотек (stdlib HTTP).
+  Веб-сценарий проверен сквозным прогоном задачи #3 (создание через `POST /ask`, одобрение
+  через `POST /approve`, verify → `done`); Telegram требует реальный токен бота.
 
 ## 4. Разрешено / запрещено и где это реализовано
 
@@ -205,16 +220,22 @@ docker compose exec agent reply <id> "<текст>"
   `data_impact`: rows_affected=3, samples, rollback; после `approve` создан `pg_dumpall` и tar,
   выполнен `DELETE ... WHERE is_test = true AND id IN (6,7,8)`, verify подтвердил 5 реальных
   пользователей, 5 заказов и работающий `/healthz` (31 событие).
+* `docs/journals/run_c_web_channel.jsonl` — задача #3: сквозной сценарий через веб-интерфейс
+  (`POST /ask` → план → `POST /approve` → verify → `done`), подтверждает общую логику канала.
 
 Проверено также: `docker compose restart agent` сохраняет память и состояние; до approve
 изменяющие команды отклоняются (unit-тесты и журнал `[DENIED]`); catastrophic-команды
 отклоняются даже в плане; при расхождении preconditions одобрение инвалидируется.
 
-### Тесты политики
+### Тесты политики и веб-канала
 
 ```bash
-PYTHONPATH=agent python3 -m unittest discover -s tests -v   # 7 тестов
+PYTHONPATH=agent python3 -m unittest discover -s tests -v   # 10 тестов
 ```
+
+`tests/test_web.py` поднимает HTTP-сервер на временной БД и проверяет создание задачи,
+approve/reject/reply через формы и Basic-аутентификацию; `tests/test_policy.py` — policy gate и
+привязку одобрения к хешу плана.
 
 ## 7. Логи AI-сессий и расход
 
@@ -256,7 +277,11 @@ PYTHONPATH=agent python3 -m unittest discover -s tests -v   # 7 тестов
   Его cooldown/дедупликация снижают шум, но возможны пропуски между интервалами.
 * `StrictHostKeyChecking=accept-new` доверяет ключу хоста при первом подключении (в задании
   ключ хоста заранее неизвестен); TOFU не пинится.
-* Telegram-канал требует реальный токен/чат и в лаборатории проверен только на уровне кода
-  (общая Task API с CLI); веб-интерфейса нет.
+* Веб-интерфейс использует HTTP Basic (если задан `WEB_PASSWORD`) и сам по себе не терминирует
+  TLS; для продакшена его стоит ставить за HTTPS-прокси. CSRF-токены не реализованы —
+  панель рассчитана на доверенную сеть дежурного; при публикации наружу задайте `WEB_PASSWORD`
+  и ограничьте доступ. Порт по умолчанию `8080` (меняется `WEB_PORT`/`WEB_PUBLISH_PORT`).
+* Telegram-канал требует реальный токен/чат; в лаборатории проверен веб-канал, Telegram-адаптер
+  использует ту же Task API, что CLI/веб.
 * При рестарте контейнера во время `executing`/`verifying` одобрение аннулируется и требуется
   новый план — это осознанно консервативно.

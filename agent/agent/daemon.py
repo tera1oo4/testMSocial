@@ -6,6 +6,7 @@ import time
 
 from . import db
 from .channel import start_channel
+from .web import start_web
 from .config import BACKUP_DIR, MEMORY_DIR, STATE_DIR, Config
 from .journal import log_event
 from .orchestrator import Orchestrator
@@ -24,6 +25,7 @@ def main():
     orch = Orchestrator(cfg)
     stop = threading.Event()
     channel = start_channel(cfg)
+    web = start_web(cfg)
     watcher = None
     if cfg.watcher_enabled:
         watcher = Watcher(cfg, orch.executor)
@@ -41,6 +43,8 @@ def main():
             watcher.stop_event.set()
         if channel:
             channel.stop_event.set()
+        if web:
+            web.stop()
     return 0
 
 

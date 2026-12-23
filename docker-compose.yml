@@ -16,6 +16,13 @@ services:
       SSH_TIMEOUT_SEC: ${SSH_TIMEOUT_SEC:-60}
       MAX_VERIFY_ROUNDS: ${MAX_VERIFY_ROUNDS:-4}
       MAX_AGENT_TURNS: ${MAX_AGENT_TURNS:-18}
+      WEB_ENABLED: ${WEB_ENABLED:-1}
+      WEB_HOST: ${WEB_HOST:-0.0.0.0}
+      WEB_PORT: ${WEB_PORT:-8080}
+      WEB_USER: ${WEB_USER:-admin}
+      WEB_PASSWORD: ${WEB_PASSWORD:-}
+    ports:
+      - "${WEB_PUBLISH_PORT:-8080}:${WEB_PORT:-8080}"
     volumes:
       - agent_journal:/var/log/agent
       - agent_memory:/var/lib/agent/memory

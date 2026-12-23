@@ -25,3 +25,12 @@ is_test = true)».
 backup `pg_dumpall` + tar → `DELETE FROM users WHERE is_test = true AND id IN (6,7,8)` → `verify`
 (осталось 5 реальных пользователей, 5 заказов, `/healthz` users=5) → `result done`.
 31 событие.
+
+## run_c_web_channel.jsonl — задача #3 (сквозной сценарий через веб-канал)
+
+Задача создана через `POST /ask` веб-интерфейса (`http://localhost:8080/`): «Проверь, что
+веб-сервер и приложение работают. Если всё здорово, предложи план без изменений.»
+
+Ход: ops read-only проверки → `plan` без изменений → `approval` через `POST /approve` веб-UI →
+verify подтвердил здоровье → `result done`. Демонстрирует, что веб-канал использует тот же
+Task API и то же одобрение `plan_id`/`plan_hash`, что CLI.
