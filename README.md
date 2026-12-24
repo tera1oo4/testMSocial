@@ -43,7 +43,8 @@ docker compose exec target sh -c 'curl -skI https://127.0.0.1/ | head -1; servic
 ```
 
 На проверяющем сервере ключ монтируется файлом внутрь контейнера, а в окружении задаются
-`TARGET_SSH_HOST=target`, `TARGET_SSH_USER=ops`, `TARGET_SSH_KEY=<путь к ключу в контейнере>`.
+`TARGET_SSH_HOST=target`, `TARGET_SSH_USER=ops`, `TARGET_SSH_KEY=<путь к ключу в контейнере>`; при необходимости
+нестандартного порта — `TARGET_SSH_PORT` (по умолчанию 22).
 Модель по умолчанию — официальный DeepSeek (`DEEPSEEK_BASE_URL=https://api.deepseek.com`,
 `DEEPSEEK_MODEL=deepseek-chat`); при необходимости переменные можно переопределить на
 OpenAI-совместимый endpoint. Ключ хоста заранее неизвестен; SSH использует
@@ -55,7 +56,7 @@ OpenAI-совместимый endpoint. Ключ хоста заранее не�
 |---|---|
 | `DEEPSEEK_API_KEY` | ключ DeepSeek API (обязателен) |
 | `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL` | необязательное переопределение endpoint/модели |
-| `TARGET_SSH_HOST`, `TARGET_SSH_USER`, `TARGET_SSH_KEY` | параметры SSH к целевому серверу (контракт) |
+| `TARGET_SSH_HOST`, `TARGET_SSH_USER`, `TARGET_SSH_KEY`, `TARGET_SSH_PORT` | параметры SSH к целевому серверу (контракт; порт по умолчанию 22) |
 | `WEB_ENABLED`, `WEB_HOST`, `WEB_PORT`, `WEB_PUBLISH_PORT` | веб-канал дежурного (по умолчанию включён, `http://localhost:8080/`) |
 | `WEB_USER`, `WEB_PASSWORD` | HTTP Basic для веб-канала; пустой пароль = без аутентификации |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | опциональный Telegram-канал |

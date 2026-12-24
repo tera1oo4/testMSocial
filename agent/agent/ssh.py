@@ -64,6 +64,7 @@ class HostExecutor:
             "-o", "ServerAliveCountMax=3",
             "-o", "LogLevel=ERROR",
             "-T",
+            "-p", str(self.cfg.target_ssh_port),
             f"{self.cfg.target_user}@{self.cfg.target_host}",
         ]
 
@@ -77,11 +78,15 @@ class HostExecutor:
         with _ensure_lock:
             try:
                 if os.path.exists(self.known_hosts):
-                    subprocess.run(
-                        ["ssh-keygen", "-R", self.cfg.target_host, "-f", self.known_hosts],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL, timeout=10,
-                    )
+                    names = [self.cfg.target_host]
+                    if self.cfg.target_ssh_port != 22:
+                        names.append(f"[{self.cfg.target_host}]:{self.cfg.target_ssh_port}")
+                    for name in names:
+                        subprocess.run(
+                            ["ssh-keygen", "-R", name, "-f", self.known_hosts],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=10,
+                        )
                     for suffix in (".old",):
                         old = self.known_hosts + suffix
                         if os.path.exists(old):

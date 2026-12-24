@@ -16,6 +16,7 @@ class Config:
     target_host: str
     target_user: str
     target_key: str
+    target_ssh_port: int
     telegram_token: str
     telegram_chat_id: str
     watcher_enabled: bool
@@ -38,6 +39,7 @@ class Config:
             target_host=os.environ.get("TARGET_SSH_HOST", "target"),
             target_user=os.environ.get("TARGET_SSH_USER", "ops"),
             target_key=os.environ.get("TARGET_SSH_KEY", "/keys/id_ed25519"),
+            target_ssh_port=int(os.environ.get("TARGET_SSH_PORT", "22") or "22"),
             telegram_token=os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.environ.get("TELEGRAM_CHAT_ID", "").strip(),
             watcher_enabled=os.environ.get("WATCHER_ENABLED", "0").lower() in ("1", "true", "yes"),
